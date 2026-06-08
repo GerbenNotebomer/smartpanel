@@ -1,0 +1,272 @@
+<!--
+
+//////////////////////////////////////////////////////
+// 🔧 CONFIG (JOUW HOME ASSISTANT)
+//////////////////////////////////////////////////////
+
+// const HA_HTTP = "http://192.168.178.64:8123";
+// const HA_WS   = "ws://192.168.178.64:8123/api/websocket";
+// const TOKEN   = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiI1ZmM3MzBkNDI2NGM0NzZkYjRhZGUwMWVkZWMzMjI0MiIsImlhdCI6MTc4MDkwNTQ0MCwiZXhwIjoyMDk2MjY1NDQwfQ.ziyh2J9d0Ax-B6JJ3VSjJdSgt6dbNxeDgVSpN3A5h5c";
+
+  Home Assistant Web App
+  Version: 1.0
+  Created: 2026
+  Devices: woonkamer, keuken, buiten
+-->
+
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8"/>
+<title>Smart Panel</title>
+
+<style>
+body {
+  margin: 0;
+  font-family: Arial;
+  background: #0f1115;
+  color: white;
+}
+
+.topbar {
+  display: flex;
+  gap: 10px;
+  padding: 10px;
+  background: #1a1d25;
+}
+
+.tab {
+  padding: 10px 15px;
+  background: #2a2f3a;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.tab.active {
+  background: #4a6cf7;
+}
+
+/* 🔥 GRID UI (TABLET STYLE) */
+.grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 15px;
+  padding: 15px;
+}
+
+/* 🔥 ICON CARDS */
+.card {
+  background: #1a1d25;
+  border-radius: 18px;
+  height: 110px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  cursor: pointer;
+  transition: 0.2s;
+}
+
+/* glow effect */
+.card.on {
+  background: #1f3d2a;
+  box-shadow: 0 0 15px rgba(46, 204, 113, 0.5);
+}
+
+.card.off {
+  background: #2a1f1f;
+  box-shadow: 0 0 15px rgba(231, 76, 60, 0.3);
+}
+
+/* icon */
+.icon {
+  font-size: 40px;
+}
+</style>
+</head>
+
+<body>
+
+<div class="topbar">
+  <div class="tab active" onclick="switchTab('woonkamer', event)">🏠</div>
+  <div class="tab" onclick="switchTab('keuken', event)">🍳</div>
+  <div class="tab" onclick="switchTab('buiten', event)">🌳</div>
+</div>
+
+<div id="content" class="grid"></div>
+
+<script>
+
+//////////////////////////////////////////////////////
+// 🔧 CONFIG
+//////////////////////////////////////////////////////
+const HA_HTTP = "http://192.168.178.64:8123";
+const HA_WS   = "ws://192.168.178.64:8123/api/websocket";
+const TOKEN   = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiI1ZmM3MzBkNDI2NGM0NzZkYjRhZGUwMWVkZWMzMjI0MiIsImlhdCI6MTc4MDkwNTQ0MCwiZXhwIjoyMDk2MjY1NDQwfQ.ziyh2J9d0Ax-B6JJ3VSjJdSgt6dbNxeDgVSpN3A5h5c";
+
+//////////////////////////////////////////////////////
+// 📦 DEVICES + ICONS
+//////////////////////////////////////////////////////
+
+const config = {
+  woonkamer: [
+    { entity: "switch.televisie_switch_1", icon: "📺" },
+    { entity: "switch.woonkamer_schakelaar_switch_1", icon: "💡" },
+    { entity: "switch.mini_switch_k601_5_switch_1", icon: "🛋️" }
+  ],
+  keuken: [
+    { entity: "light.voorbeeld", icon: "🍳" }
+  ],
+  buiten: [
+    { entity: "switch.voorbeeld", icon: "🌿" }
+  ]
+};
+
+let currentTab = "woonkamer";
+let ws;
+
+let entityState = {};
+let buttons = {};
+
+//////////////////////////////////////////////////////
+// ⚡ INIT STATES
+//////////////////////////////////////////////////////
+
+async function loadInitialStates() {
+  const res = await fetch(`${HA_HTTP}/api/states`, {
+    headers: { "Authorization": "Bearer " + TOKEN }
+  });
+
+  const data = await res.json();
+
+  data.forEach(s => {
+    entityState[s.entity_id] = s.state;
+  });
+
+  render();
+}
+
+//////////////////////////////////////////////////////
+// 🔌 WEBSOCKET
+//////////////////////////////////////////////////////
+
+function connectWS() {
+  ws = new WebSocket(HA_WS);
+
+  ws.onopen = () => {
+    ws.send(JSON.stringify({
+      type: "auth",
+      access_token: TOKEN
+    }));
+  };
+
+  ws.onmessage = (msg) => {
+    const data = JSON.parse(msg.data);
+
+    if (data.type === "auth_ok") {
+      ws.send(JSON.stringify({
+        id: 1,
+        type: "subscribe_events",
+        event_type: "state_changed"
+      }));
+    }
+
+    if (data.type === "event") {
+      const e = data.event;
+      if (!e?.data?.new_state) return;
+
+      const entity = e.data.entity_id;
+      const state = e.data.new_state.state;
+
+      entityState[entity] = state;
+
+      if (buttons[entity]) {
+        updateCard(buttons[entity], state);
+      }
+    }
+  };
+}
+
+//////////////////////////////////////////////////////
+// ⚡ TOGGLE
+//////////////////////////////////////////////////////
+
+function toggle(entity) {
+  const domain = entity.split(".")[0];
+  const state = entityState[entity] || "off";
+
+  const service = state === "on" ? "turn_off" : "turn_on";
+
+  fetch(`${HA_HTTP}/api/services/${domain}/${service}`, {
+    method: "POST",
+    headers: {
+      "Authorization": "Bearer " + TOKEN,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({ entity_id: entity })
+  });
+}
+
+//////////////////////////////////////////////////////
+// 🎨 UI UPDATE
+//////////////////////////////////////////////////////
+
+function updateCard(card, state) {
+  card.classList.remove("on", "off");
+  card.classList.add(state === "on" ? "on" : "off");
+}
+
+//////////////////////////////////////////////////////
+// 🧱 RENDER
+//////////////////////////////////////////////////////
+
+function render() {
+  const container = document.getElementById("content");
+  container.innerHTML = "";
+  buttons = {};
+
+  for (const item of config[currentTab]) {
+
+    const state = entityState[item.entity] || "off";
+
+    const card = document.createElement("div");
+    card.className = "card";
+
+    const icon = document.createElement("div");
+    icon.className = "icon";
+    icon.innerText = item.icon;
+
+    updateCard(card, state);
+
+    card.onclick = () => toggle(item.entity);
+
+    card.appendChild(icon);
+
+    buttons[item.entity] = card;
+    container.appendChild(card);
+  }
+}
+
+//////////////////////////////////////////////////////
+// 📱 TABS
+//////////////////////////////////////////////////////
+
+function switchTab(tab, event) {
+  currentTab = tab;
+
+  document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
+  event.target.classList.add("active");
+
+  render();
+}
+
+//////////////////////////////////////////////////////
+// 🚀 START
+//////////////////////////////////////////////////////
+
+connectWS();
+loadInitialStates();
+
+</script>
+
+</body>
+</html>
